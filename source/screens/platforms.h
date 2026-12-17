@@ -13,10 +13,13 @@ typedef enum { PLATFORMS_NONE, PLATFORMS_SELECTED } PlatformsResult;
 // Initialize platforms screen
 void platforms_init(void);
 
-// Set platform data
+// Set platform data (hidden platforms are left out of the list)
 void platforms_set_data(Platform *platforms, int count);
 
-// Update platforms screen, returns result and selected index
+// Re-apply the hidden-platform setting to the current data
+void platforms_refresh(void);
+
+// Update platforms screen, returns result and selected index (into the full platform array)
 PlatformsResult platforms_update(u32 kDown, int *selectedIndex);
 
 // Draw platforms screen

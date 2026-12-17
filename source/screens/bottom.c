@@ -217,7 +217,7 @@ BottomAction bottom_update(void) {
         };
         BottomAction btnAction = handle_touch_buttons(buttons, 1, kDown, kHeld, kUp);
         if (btnAction != BOTTOM_ACTION_NONE) action = btnAction;
-    } else if (currentMode == BOTTOM_MODE_FOLDER_BROWSER) {
+    } else if (currentMode == BOTTOM_MODE_FOLDER_BROWSER || currentMode == BOTTOM_MODE_SETTINGS_FOLDER) {
         TouchButton buttons[] = {
             {BUTTON_X, SAVE_BUTTON_Y_DUAL, BUTTON_WIDTH, BUTTON_HEIGHT, &selectFolderPressed,
              BOTTOM_ACTION_SELECT_FOLDER},
@@ -234,6 +234,10 @@ BottomAction bottom_update(void) {
         // Bug icon opens debug log
         if (ui_touch_in_rect(touch.px, touch.py, BUG_ICON_X, BUG_ICON_Y, ICON_SIZE, ICON_SIZE)) {
             debuglog_show();
+            return action;
+        }
+        // Settings screens only draw the bug icon, so ignore taps on the other (hidden) toolbar icons
+        if (currentMode == BOTTOM_MODE_SETTINGS || currentMode == BOTTOM_MODE_SETTINGS_FOLDER) {
             return action;
         }
         // Settings icon
@@ -273,6 +277,19 @@ static void draw_toolbar(void) {
     ui_draw_icon_gear(GEAR_ICON_X, GEAR_ICON_Y, ICON_SIZE, UI_COLOR_TEXT);
     ui_draw_icon_bug(BUG_ICON_X, BUG_ICON_Y, ICON_SIZE, UI_COLOR_TEXT);
     ui_draw_icon_info(INFO_ICON_X, INFO_ICON_Y, ICON_SIZE, UI_COLOR_TEXT);
+}
+
+static void draw_folder_buttons(void) {
+    char useLabel[280];
+    if (folderName[0]) {
+        snprintf(useLabel, sizeof(useLabel), "Use \"%s\"", folderName);
+    } else {
+        snprintf(useLabel, sizeof(useLabel), "Use Selected Folder");
+    }
+    ui_draw_button(BUTTON_X, SAVE_BUTTON_Y_DUAL, BUTTON_WIDTH, BUTTON_HEIGHT, useLabel, selectFolderPressed,
+                   UI_BUTTON_PRIMARY);
+    ui_draw_button(BUTTON_X, CANCEL_BUTTON_Y, BUTTON_WIDTH, BUTTON_HEIGHT, "Create New Folder", createFolderPressed,
+                   UI_BUTTON_SECONDARY);
 }
 
 static void draw_settings_screen(void) {
@@ -360,17 +377,12 @@ void bottom_draw(void) {
     } else if (currentMode == BOTTOM_MODE_FOLDER_BROWSER) {
         ui_draw_rect(0, 0, SCREEN_BOTTOM_WIDTH, SCREEN_BOTTOM_HEIGHT, UI_COLOR_BG);
         draw_toolbar();
-
-        char useLabel[280];
-        if (folderName[0]) {
-            snprintf(useLabel, sizeof(useLabel), "Use \"%s\"", folderName);
-        } else {
-            snprintf(useLabel, sizeof(useLabel), "Use Selected Folder");
-        }
-        ui_draw_button(BUTTON_X, SAVE_BUTTON_Y_DUAL, BUTTON_WIDTH, BUTTON_HEIGHT, useLabel, selectFolderPressed,
-                       UI_BUTTON_PRIMARY);
-        ui_draw_button(BUTTON_X, CANCEL_BUTTON_Y, BUTTON_WIDTH, BUTTON_HEIGHT, "Create New Folder", createFolderPressed,
-                       UI_BUTTON_SECONDARY);
+        draw_folder_buttons();
+    } else if (currentMode == BOTTOM_MODE_SETTINGS_FOLDER) {
+        ui_draw_rect(0, 0, SCREEN_BOTTOM_WIDTH, SCREEN_BOTTOM_HEIGHT, UI_COLOR_BG);
+        ui_draw_rect(0, 0, SCREEN_BOTTOM_WIDTH, TOOLBAR_HEIGHT, UI_COLOR_HEADER);
+        ui_draw_icon_bug(BUG_ICON_X, BUG_ICON_Y, ICON_SIZE, UI_COLOR_TEXT);
+        draw_folder_buttons();
     } else if (currentMode == BOTTOM_MODE_ABOUT) {
         ui_draw_rect(0, 0, SCREEN_BOTTOM_WIDTH, SCREEN_BOTTOM_HEIGHT, UI_COLOR_BG);
         draw_toolbar();

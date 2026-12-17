@@ -41,4 +41,19 @@ const char *config_get_platform_folder(const char *platformSlug);
 // Set subfolder for a platform slug and persist to config file
 bool config_set_platform_folder(const Config *config, const char *platformSlug, const char *folderName);
 
+// Remove the subfolder for a platform slug (the app asks again next time) and persist to config file
+bool config_clear_platform_folder(const Config *config, const char *platformSlug);
+
+// Number of platforms that have a subfolder set
+int config_get_platform_folder_count(void);
+
+// Hidden platforms are left out of the platform list and search
+bool config_is_platform_hidden(const char *platformSlug);
+
+// Hide or show a platform and persist to config file
+bool config_set_platform_hidden(const Config *config, const char *platformSlug, bool hidden);
+
+// Number of hidden platforms
+int config_get_hidden_platform_count(void);
+
 #endif // CONFIG_H

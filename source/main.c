@@ -81,6 +81,7 @@ static int lastRomListIndex = -1;                     // Track selection changes
 static int lastSearchListIndex = -1;                  // Track selection changes in search results
 static char currentPlatformSlug[CONFIG_MAX_SLUG_LEN]; // For folder mapping
 static AppState folderPickerReturnState;              // Modal return state for folder picker
+static bool settingsCanCancel = false;                // Whether Settings shows a Cancel button
 
 // Render target (needed for loading screen)
 static C3D_RenderTarget *topScreen = NULL;
@@ -203,6 +204,7 @@ static void fetch_platforms(void) {
     if (platforms) {
         log_info("Found %d platforms", platformCount);
         platforms_set_data(platforms, platformCount);
+        search_set_platforms(platforms, platformCount);
     } else {
         log_error("Failed to fetch platforms");
     }
@@ -403,6 +405,23 @@ static void open_platform_folder_picker(const char *slug) {
     currentState = STATE_SELECT_ROM_FOLDER;
 }
 
+// Open Settings on its main page
+static void open_settings(bool canCancel) {
+    settings_set_platforms(platforms, platformCount);
+    settings_open();
+    settingsCanCancel = canCancel;
+    bottom_set_settings_mode(canCancel);
+    currentState = STATE_SETTINGS;
+}
+
+// Leave Settings without reconnecting: re-apply hidden platforms to the lists
+static void close_settings(void) {
+    platforms_refresh();
+    search_set_platforms(platforms, platformCount);
+    bottom_set_mode(BOTTOM_MODE_DEFAULT);
+    currentState = nav_pop();
+}
+
 // Download a single queue entry. Returns true on success.
 static bool download_queue_entry(QueueEntry *entry) {
     const char *folderName = config_get_platform_folder(entry->platformSlug);
@@ -497,8 +516,7 @@ static void handle_bottom_action(BottomAction action) {
     }
     if (action == BOTTOM_ACTION_CANCEL_SETTINGS && currentState == STATE_SETTINGS) {
         sound_play_pop();
-        bottom_set_mode(BOTTOM_MODE_DEFAULT);
-        currentState = nav_pop();
+        close_settings();
         return;
     }
 
@@ -506,8 +524,7 @@ static void handle_bottom_action(BottomAction action) {
     if (action == BOTTOM_ACTION_OPEN_SETTINGS && currentState != STATE_SETTINGS) {
         sound_play_click();
         nav_push(currentState);
-        bottom_set_settings_mode(config_is_valid(&config));
-        currentState = STATE_SETTINGS;
+        open_settings(config_is_valid(&config));
         return;
     }
     if (action == BOTTOM_ACTION_GO_HOME && currentState != STATE_PLATFORMS) {
@@ -680,8 +697,7 @@ static void handle_bottom_action(BottomAction action) {
 
 static void handle_state_loading(void) {
     if (needsConfigSetup) {
-        currentState = STATE_SETTINGS;
-        bottom_set_settings_mode(false);
+        open_settings(false);
     } else {
         currentState = STATE_PLATFORMS;
         bottom_set_mode(BOTTOM_MODE_DEFAULT);
@@ -689,13 +705,16 @@ static void handle_state_loading(void) {
     }
 }
 
-static void handle_state_settings(u32 kDown) {
-    SettingsResult result = settings_update(kDown);
-    if (result == SETTINGS_CANCELLED) {
+static void handle_state_settings(u32 kDown, BottomAction bottomAction) {
+    SettingsResult result = settings_update(kDown, bottomAction);
+    if (result == SETTINGS_BROWSER_OPENED) {
+        bottom_set_mode(BOTTOM_MODE_SETTINGS_FOLDER);
+    } else if (result == SETTINGS_BROWSER_CLOSED) {
+        bottom_set_settings_mode(settingsCanCancel);
+    } else if (result == SETTINGS_CANCELLED) {
         if (config_is_valid(&config)) {
             sound_play_pop();
-            bottom_set_mode(BOTTOM_MODE_DEFAULT);
-            currentState = nav_pop();
+            close_settings();
         } else {
             log_warn("Configuration not valid. Please complete all fields.");
         }
@@ -1003,7 +1022,7 @@ int main(int argc, char *argv[]) {
             handle_state_loading();
             break;
         case STATE_SETTINGS:
-            handle_state_settings(kDown);
+            handle_state_settings(kDown, bottomAction);
             break;
         case STATE_PLATFORMS:
             handle_state_platforms(kDown);

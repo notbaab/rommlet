@@ -6,14 +6,16 @@
 #include "../ui.h"
 #include "../listnav.h"
 #include "../log.h"
+#include "../config.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
 // Search form state
 static char searchTerm[256] = "";
-static Platform *platformList = NULL;
+static Platform platformList[SEARCH_MAX_PLATFORMS]; // Copy of the platforms that aren't hidden
 static int platformCount = 0;
+static bool hasHiddenPlatforms = false;
 static bool platformSelected[SEARCH_MAX_PLATFORMS];
 static int platformScrollOffset = 0;
 static int platformCursorIndex = 0;
@@ -34,17 +36,27 @@ static ListNav nav;
 #define PLATFORM_LIST_BOTTOM (SCREEN_BOTTOM_HEIGHT - SEARCH_BUTTON_HEIGHT - UI_PADDING * 2 - UI_LINE_HEIGHT)
 #define PLATFORM_VISIBLE ((int)((PLATFORM_LIST_BOTTOM - PLATFORM_LIST_Y) / PLATFORM_ITEM_HEIGHT))
 
-void search_init(Platform *platforms, int count) {
-    platformList = platforms;
-    platformCount = count > SEARCH_MAX_PLATFORMS ? SEARCH_MAX_PLATFORMS : count;
+void search_set_platforms(const Platform *platforms, int count) {
+    platformCount = 0;
+    hasHiddenPlatforms = false;
     platformScrollOffset = 0;
     platformCursorIndex = 0;
-    searchTerm[0] = '\0';
 
-    // Default: all selected
-    for (int i = 0; i < platformCount; i++) {
-        platformSelected[i] = true;
+    // Copy the shown platforms; default: all selected
+    for (int i = 0; platforms && i < count && platformCount < SEARCH_MAX_PLATFORMS; i++) {
+        if (config_is_platform_hidden(platforms[i].slug)) {
+            hasHiddenPlatforms = true;
+            continue;
+        }
+        platformList[platformCount] = platforms[i];
+        platformSelected[platformCount] = true;
+        platformCount++;
     }
+}
+
+void search_init(const Platform *platforms, int count) {
+    search_set_platforms(platforms, count);
+    searchTerm[0] = '\0';
 
     // Clear results
     if (resultList) {
@@ -69,8 +81,8 @@ const int *search_get_platform_ids(int *count) {
             allSelected = false;
         }
     }
-    // If all selected, return 0 count to omit platform filter
-    if (allSelected) {
+    // If all selected, return 0 count to omit platform filter (unless that would bring back hidden platforms)
+    if (allSelected && !hasHiddenPlatforms) {
         *count = 0;
         return NULL;
     }

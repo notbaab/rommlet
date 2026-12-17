@@ -21,8 +21,11 @@ typedef enum {
     SEARCH_RESULTS_LOAD_MORE
 } SearchResultsResult;
 
-// Initialize search with available platforms
-void search_init(Platform *platforms, int platformCount);
+// Initialize search with available platforms (hidden platforms are left out)
+void search_init(const Platform *platforms, int platformCount);
+
+// Replace the platform list (all shown platforms selected) without clearing the search term or results
+void search_set_platforms(const Platform *platforms, int platformCount);
 
 // Get the current search term
 const char *search_get_term(void);

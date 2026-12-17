@@ -19,6 +19,7 @@ typedef enum {
     BOTTOM_MODE_QUEUE_CONFIRM,
     BOTTOM_MODE_SEARCH_FORM,
     BOTTOM_MODE_FOLDER_BROWSER,
+    BOTTOM_MODE_SETTINGS_FOLDER, // Folder picker opened from Settings (no toolbar)
     BOTTOM_MODE_ABOUT
 } BottomMode;
 
