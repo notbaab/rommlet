@@ -1,6 +1,7 @@
 # Build outputs
 build/
 dist/
+out/
 *.3dsx
 *.cia
 *.elf

@@ -1,0 +1,12 @@
+.git
+build
+dist
+out
+*.3dsx
+*.cia
+*.elf
+*.smdh
+*.map
+meta/*.png
+meta/*.bin
+.DS_Store
