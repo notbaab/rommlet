@@ -15,6 +15,9 @@
 #define MAX_URL_LEN 1024
 #define MAX_RESPONSE_SIZE (512 * 1024) // 512KB max response
 #define TRACE_BODY_PREVIEW_LEN 500     // Max chars to show for response body
+#define DOWNLOAD_CHUNK_SIZE (256 * 1024)
+#define DOWNLOAD_BUFFERS 3 // Buffers shared with the SD writer thread
+#define WRITER_STACK_SIZE (32 * 1024)
 
 static char baseUrl[256] = "";
 static char authHeader[512] = "";
@@ -428,6 +431,40 @@ void api_free_rom_detail(RomDetail *detail) {
     if (detail) free(detail);
 }
 
+// Background SD writer. The download loop fills buffers in turn and this thread writes them to the file,
+// so writing one chunk overlaps with receiving the next. Both sides spend most of their time blocked in
+// system calls (HTTP and SD), so this helps even on the same CPU core.
+typedef struct {
+    FILE *file;
+    u8 *buf[DOWNLOAD_BUFFERS];
+    u32 len[DOWNLOAD_BUFFERS]; // 0 marks the end of the download
+    LightSemaphore filled;     // Buffers waiting to be written
+    LightSemaphore free;       // Buffers ready to be filled
+    volatile bool failed;      // A write failed: later buffers are skipped
+    int writeErrno;
+} SdWriter;
+
+static void sd_writer_thread(void *arg) {
+    SdWriter *w = (SdWriter *)arg;
+    for (int i = 0;; i = (i + 1) % DOWNLOAD_BUFFERS) {
+        LightSemaphore_Acquire(&w->filled, 1);
+        u32 len = w->len[i];
+        if (len == 0) break; // End marker
+        if (!w->failed && fwrite(w->buf[i], 1, len, w->file) != len) {
+            w->writeErrno = errno;
+            w->failed = true;
+        }
+        LightSemaphore_Release(&w->free, 1);
+    }
+}
+
+static void sd_writer_free_buffers(SdWriter *w) {
+    for (int i = 0; i < DOWNLOAD_BUFFERS; i++) {
+        free(w->buf[i]);
+        w->buf[i] = NULL;
+    }
+}
+
 bool api_download_rom(int romId, const char *fileName, const char *destPath, DownloadProgressCb progressCb) {
     char encodedName[256];
     url_encode(fileName, encodedName, sizeof(encodedName));
@@ -520,37 +557,72 @@ bool api_download_rom(int romId, const char *fileName, const char *destPath, Dow
         return false;
     }
 
-// Download in chunks and write to file
-#define DOWNLOAD_CHUNK_SIZE (64 * 1024)
-    u8 *buffer = malloc(DOWNLOAD_CHUNK_SIZE);
-    if (!buffer) {
-        log_error("Failed to allocate download buffer");
+    // Download in chunks; a background thread writes them to the file
+    SdWriter writer = {.file = file};
+    for (int i = 0; i < DOWNLOAD_BUFFERS; i++) {
+        writer.buf[i] = malloc(DOWNLOAD_CHUNK_SIZE);
+        if (!writer.buf[i]) {
+            log_error("Failed to allocate download buffer");
+            sd_writer_free_buffers(&writer);
+            fclose(file);
+            httpcCloseContext(&context);
+            remove(destPath);
+            return false;
+        }
+    }
+    LightSemaphore_Init(&writer.filled, 0, DOWNLOAD_BUFFERS);
+    LightSemaphore_Init(&writer.free, DOWNLOAD_BUFFERS, DOWNLOAD_BUFFERS);
+
+    // Slightly higher priority than this thread, so a filled buffer starts writing right away
+    s32 prio = 0x30;
+    svcGetThreadPriority(&prio, CUR_THREAD_HANDLE);
+    Thread writerThread =
+        threadCreate(sd_writer_thread, &writer, WRITER_STACK_SIZE, prio > 0x18 ? prio - 1 : prio, -2, false);
+    if (!writerThread) {
+        log_error("Failed to start SD writer thread");
+        sd_writer_free_buffers(&writer);
         fclose(file);
         httpcCloseContext(&context);
+        remove(destPath);
         return false;
     }
 
     u32 totalDownloaded = 0;
     bool success = true;
+    int slot = 0;             // Next buffer to fill (buffers are used in order)
+    bool holdingSlot = false; // Whether this thread has claimed buffer `slot`
 
-    while (true) {
+    // Show the progress screen before the first chunk arrives
+    if (progressCb && !progressCb(0, contentLength)) {
+        log_info("Download cancelled by user");
+        success = false;
+    }
+
+    while (success) {
+        if (!holdingSlot) {
+            LightSemaphore_Acquire(&writer.free, 1);
+            holdingSlot = true;
+        }
+        if (writer.failed) {
+            success = false;
+            break;
+        }
+
         u32 bytesRead = 0;
-        ret = httpcDownloadData(&context, buffer, DOWNLOAD_CHUNK_SIZE, &bytesRead);
+        ret = httpcDownloadData(&context, writer.buf[slot], DOWNLOAD_CHUNK_SIZE, &bytesRead);
 
         if (bytesRead > 0) {
-            size_t written = fwrite(buffer, 1, bytesRead, file);
-            if (written != bytesRead) {
-                log_error("Failed to write to file");
+            // Hand the buffer to the writer
+            writer.len[slot] = bytesRead;
+            LightSemaphore_Release(&writer.filled, 1);
+            holdingSlot = false;
+            slot = (slot + 1) % DOWNLOAD_BUFFERS;
+
+            totalDownloaded += bytesRead;
+            if (progressCb && !progressCb(totalDownloaded, contentLength)) {
+                log_info("Download cancelled by user");
                 success = false;
                 break;
-            }
-            totalDownloaded += bytesRead;
-            if (progressCb) {
-                if (!progressCb(totalDownloaded, contentLength)) {
-                    log_info("Download cancelled by user");
-                    success = false;
-                    break;
-                }
             }
         }
 
@@ -566,8 +638,25 @@ bool api_download_rom(int romId, const char *fileName, const char *destPath, Dow
         }
     }
 
-    free(buffer);
-    fclose(file);
+    // End marker: the writer stops after writing everything queued before it
+    if (!holdingSlot) {
+        LightSemaphore_Acquire(&writer.free, 1);
+    }
+    writer.len[slot] = 0;
+    LightSemaphore_Release(&writer.filled, 1);
+    threadJoin(writerThread, U64_MAX);
+    threadFree(writerThread);
+
+    if (writer.failed) {
+        log_error("Failed to write to file (errno: %d)", writer.writeErrno);
+        success = false;
+    }
+
+    sd_writer_free_buffers(&writer);
+    if (fclose(file) != 0 && success) {
+        log_error("Failed to close file (errno: %d)", errno);
+        success = false;
+    }
     httpcCloseContext(&context);
 
     log_debug("Downloaded %lu bytes", totalDownloaded);
