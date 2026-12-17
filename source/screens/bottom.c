@@ -389,12 +389,21 @@ void bottom_draw(void) {
 // is not running during downloads — the progress callback IS the frame loop.
 bool bottom_check_cancel(void) {
     hidScanInput();
-    u32 kDown = hidKeysDown();
+    // Downloads check this a few times a second (once per chunk), so a quick tap can fall between
+    // checks: count a touch that's being held on the button too, not just a new one.
+    u32 touched = (hidKeysDown() | hidKeysHeld()) & KEY_TOUCH;
 
-    if (kDown & KEY_TOUCH) {
+    if (touched) {
         touchPosition touch;
         hidTouchRead(&touch);
         if (ui_touch_in_rect(touch.px, touch.py, BUTTON_X, SAVE_BUTTON_Y_SINGLE, BUTTON_WIDTH, BUTTON_HEIGHT)) {
+            // Wait for the finger to lift, so the release doesn't press a button on the next screen
+            // (or cancel the next queued download)
+            while (aptMainLoop()) {
+                hidScanInput();
+                if (!(hidKeysHeld() & KEY_TOUCH)) break;
+                gspWaitForVBlank();
+            }
             return true;
         }
     }
