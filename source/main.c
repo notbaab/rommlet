@@ -257,22 +257,13 @@ static bool check_file_exists(const char *platformSlug, const char *fileName) {
     return found;
 }
 
-// Check if a platform folder is configured and valid on disk
+// Check if a platform folder is configured and valid on disk.
+// No silent auto-mapping: the folder picker starts on the folder named after the slug, if there is one.
 static bool check_platform_folder_valid(const char *platformSlug) {
     const char *folderName = config_get_platform_folder(platformSlug);
     if (!folderName || !folderName[0]) {
-        // Auto-map if a folder matching the slug exists
-        char autoPath[CONFIG_MAX_PATH_LEN + CONFIG_MAX_SLUG_LEN + 2];
-        snprintf(autoPath, sizeof(autoPath), "%s/%s", config.romFolder, platformSlug);
-        struct stat autoSt;
-        if (stat(autoPath, &autoSt) == 0 && S_ISDIR(autoSt.st_mode)) {
-            config_set_platform_folder(&config, platformSlug, platformSlug);
-            log_info("Auto-mapped platform '%s' to existing folder", platformSlug);
-            folderName = platformSlug;
-        } else {
-            log_info("No folder configured for platform '%s'", platformSlug);
-            return false;
-        }
+        log_info("No folder configured for platform '%s'", platformSlug);
+        return false;
     }
     char folderPath[CONFIG_MAX_PATH_LEN + CONFIG_MAX_SLUG_LEN + 2];
     snprintf(folderPath, sizeof(folderPath), "%s/%s", config.romFolder, folderName);
@@ -370,8 +361,8 @@ static bool extract_if_zip(const char *destPath) {
     }
 }
 
-// Download the currently focused ROM to the given platform folder
-static void download_focused_rom(const Rom *rom, const char *slug, const char *folderName) {
+// Download the currently focused ROM to the given platform folder. Returns true on success.
+static bool download_focused_rom(const Rom *rom, const char *slug, const char *folderName) {
     char destPath[CONFIG_MAX_PATH_LEN + CONFIG_MAX_SLUG_LEN + 256 + 3];
     build_rom_path(destPath, sizeof(destPath), folderName, rom->fsName);
     bottom_set_mode(BOTTOM_MODE_DOWNLOADING);
@@ -379,14 +370,37 @@ static void download_focused_rom(const Rom *rom, const char *slug, const char *f
     downloadQueueText = NULL;
     progress_begin("Downloading...");
     log_info("Downloading to: %s", destPath);
-    if (api_download_rom(rom->id, rom->fsName, destPath, progress_callback)) {
-        log_info("Download complete!");
-        if (!extract_if_zip(destPath)) {
-            remove(destPath);
-        }
-    } else {
+    if (!api_download_rom(rom->id, rom->fsName, destPath, progress_callback)) {
         log_error("Download failed!");
+        return false;
     }
+    log_info("Download complete!");
+    if (!extract_if_zip(destPath)) {
+        remove(destPath);
+        return false;
+    }
+    return true;
+}
+
+// Display name for a platform slug (falls back to the slug)
+static const char *platform_display_name(const char *slug) {
+    for (int i = 0; platforms && i < platformCount; i++) {
+        if (strcmp(platforms[i].slug, slug) == 0) return platforms[i].displayName;
+    }
+    return slug;
+}
+
+// Open the folder picker for a platform, rooted in the ROM folder
+static void open_platform_folder_picker(const char *slug) {
+    // The picker can't go above the ROM folder, so make sure it exists
+    mkdir(config.romFolder, 0755);
+    browser_init_rooted(config.romFolder, slug);
+    char title[192];
+    snprintf(title, sizeof(title), "Folder for %s", platform_display_name(slug));
+    browser_set_title(title);
+    bottom_set_mode(BOTTOM_MODE_FOLDER_BROWSER);
+    folderPickerReturnState = currentState;
+    currentState = STATE_SELECT_ROM_FOLDER;
 }
 
 // Download a single queue entry. Returns true on success.
@@ -557,10 +571,7 @@ static void handle_bottom_action(BottomAction action) {
                 download_focused_rom(&rom, slug, config_get_platform_folder(slug));
                 sync_bottom_after_action(currentState);
             } else {
-                browser_init_rooted(config.romFolder, slug);
-                bottom_set_mode(BOTTOM_MODE_FOLDER_BROWSER);
-                folderPickerReturnState = currentState;
-                currentState = STATE_SELECT_ROM_FOLDER;
+                open_platform_folder_picker(slug);
             }
         }
         return;
@@ -584,10 +595,7 @@ static void handle_bottom_action(BottomAction action) {
                     bottom_set_queue_count(queue_count());
                 } else {
                     queueAddPending = true;
-                    browser_init_rooted(config.romFolder, slug);
-                    bottom_set_mode(BOTTOM_MODE_FOLDER_BROWSER);
-                    folderPickerReturnState = currentState;
-                    currentState = STATE_SELECT_ROM_FOLDER;
+                    open_platform_folder_picker(slug);
                 }
             }
         }
@@ -768,51 +776,48 @@ static void handle_state_rom_detail(u32 kDown) {
 }
 
 static void handle_state_select_folder(u32 kDown, BottomAction bottomAction) {
-    browser_update(kDown);
+    bool selected = browser_update(kDown);
     bottom_set_folder_name(browser_get_current_name());
 
-    if (bottomAction == BOTTOM_ACTION_CREATE_FOLDER) {
+    if (!selected && bottomAction == BOTTOM_ACTION_CREATE_FOLDER) {
         char newName[256];
         if (browser_prompt_folder_name(newName, sizeof(newName))) {
-            sound_play_click();
             show_loading("Selecting folder...");
             if (browser_create_folder(newName)) {
-                browser_select_current();
-                bottomAction = BOTTOM_ACTION_SELECT_FOLDER;
+                selected = browser_select_current();
             }
         }
+    } else if (!selected && bottomAction == BOTTOM_ACTION_SELECT_FOLDER) {
+        selected = browser_select_current();
     }
 
-    if (bottomAction == BOTTOM_ACTION_SELECT_FOLDER) {
+    if (selected) {
         sound_play_click();
-        if (browser_select_current()) {
-            const char *folderName = browser_get_selected_folder_name();
-            config_set_platform_folder(&config, currentPlatformSlug, folderName);
-            browser_exit();
+        char folderName[CONFIG_MAX_SLUG_LEN];
+        snprintf(folderName, sizeof(folderName), "%s", browser_get_selected_relative_path());
+        browser_exit();
 
-            // Restore the originating state so get_focused_rom works
-            AppState returnState = folderPickerReturnState;
-            currentState = returnState;
+        // Restore the originating state so get_focused_rom works
+        AppState returnState = folderPickerReturnState;
+        currentState = returnState;
 
+        const char *slug;
+        Rom rom;
+        if (get_focused_rom(&rom, &slug)) {
             if (queueAddPending) {
-                queueAddPending = false;
-                const char *slug;
-                Rom rom;
-                if (get_focused_rom(&rom, &slug)) {
-                    if (queue_add(rom.id, rom.platformId, rom.name, rom.fsName, slug)) {
-                        log_info("Added '%s' to download queue", rom.name);
-                    }
+                // Queued downloads use the platform's saved folder, so save it now
+                config_set_platform_folder(&config, slug, folderName);
+                if (queue_add(rom.id, rom.platformId, rom.name, rom.fsName, slug)) {
+                    log_info("Added '%s' to download queue", rom.name);
                 }
-                sync_bottom_after_action(returnState);
-            } else {
-                const char *slug;
-                Rom rom;
-                if (get_focused_rom(&rom, &slug)) {
-                    download_focused_rom(&rom, slug, folderName);
-                }
-                sync_bottom_after_action(returnState);
+            } else if (download_focused_rom(&rom, slug, folderName)) {
+                // Only remember the folder once a download goes through, so a cancelled one asks again
+                config_set_platform_folder(&config, slug, folderName);
             }
         }
+        queueAddPending = false;
+        sync_bottom_after_action(returnState);
+        return;
     }
 
     if (browser_was_cancelled()) {

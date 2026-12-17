@@ -28,6 +28,7 @@ static char currentPath[MAX_PATH_LEN];
 static char selectedPath[PATH_BUFFER_LEN];      // Needs room for path + "/" + name
 static char rootPath[MAX_PATH_LEN];             // If set, can't navigate above this
 static char defaultNewFolderName[MAX_NAME_LEN]; // Default name for new folder
+static char title[MAX_NAME_LEN];                // Header text
 static DirEntry entries[MAX_ENTRIES];
 static ListNav nav;
 static bool cancelled = false;
@@ -107,12 +108,33 @@ static void load_directory(const char *path) {
     nav.total = nav.count;
 }
 
+// Highlight the entry with the given name, if present. Returns true if found.
+static bool select_entry_named(const char *name) {
+    for (int i = 0; i < nav.count; i++) {
+        if (strcmp(entries[i].name, name) == 0) {
+            nav.selectedIndex = i;
+            int vis = nav.visibleItems > 0 ? nav.visibleItems : UI_VISIBLE_ITEMS;
+            if (nav.selectedIndex >= nav.scrollOffset + vis) {
+                nav.scrollOffset = nav.selectedIndex - vis + 1;
+            }
+            return true;
+        }
+    }
+    return false;
+}
+
+// Whether "use this folder" is allowed here (a rooted browser can't pick its own root)
+static bool can_use_current(void) {
+    return !(isRooted && strcmp(currentPath, rootPath) == 0);
+}
+
 void browser_init(const char *startPath) {
     cancelled = false;
     folderSelected = false;
     selectedPath[0] = '\0';
     rootPath[0] = '\0';
     defaultNewFolderName[0] = '\0';
+    snprintf(title, sizeof(title), "Select ROM Folder");
     isRooted = false;
 
     if (startPath && startPath[0]) {
@@ -127,6 +149,7 @@ void browser_init_rooted(const char *root, const char *defaultNewFolder) {
     folderSelected = false;
     selectedPath[0] = '\0';
     isRooted = true;
+    snprintf(title, sizeof(title), "Select ROM Folder");
 
     snprintf(rootPath, sizeof(rootPath), "%s", root);
 
@@ -137,6 +160,15 @@ void browser_init_rooted(const char *root, const char *defaultNewFolder) {
     }
 
     load_directory(root);
+
+    // Start on the folder that matches the default name, if it already exists
+    if (defaultNewFolderName[0]) {
+        select_entry_named(defaultNewFolderName);
+    }
+}
+
+void browser_set_title(const char *newTitle) {
+    snprintf(title, sizeof(title), "%s", newTitle ? newTitle : "");
 }
 
 void browser_exit(void) {
@@ -173,6 +205,18 @@ bool browser_update(u32 kDown) {
             snprintf(newPath, sizeof(newPath), "%s/%s", currentPath, entries[nav.selectedIndex].name);
             load_directory(newPath);
         }
+    }
+
+    // X: use the highlighted folder
+    if (kDown & KEY_X) {
+        return browser_select_current();
+    }
+
+    // Y: use the folder we're in
+    if ((kDown & KEY_Y) && can_use_current()) {
+        snprintf(selectedPath, sizeof(selectedPath), "%s", currentPath);
+        folderSelected = true;
+        return true;
     }
 
     // Cancel
@@ -213,17 +257,7 @@ bool browser_create_folder(const char *name) {
     snprintf(newPath, sizeof(newPath), "%s/%s", currentPath, name);
     if (mkdir(newPath, 0755) == 0) {
         load_directory(currentPath);
-        // Find and select the newly created folder
-        for (int i = 0; i < nav.count; i++) {
-            if (strcmp(entries[i].name, name) == 0) {
-                nav.selectedIndex = i;
-                int vis = nav.visibleItems > 0 ? nav.visibleItems : UI_VISIBLE_ITEMS;
-                if (nav.selectedIndex >= nav.scrollOffset + vis) {
-                    nav.scrollOffset = nav.selectedIndex - vis + 1;
-                }
-                break;
-            }
-        }
+        select_entry_named(name);
         return true;
     }
     return false;
@@ -237,6 +271,15 @@ const char *browser_get_current_name(void) {
 
 const char *browser_get_selected_path(void) {
     return selectedPath;
+}
+
+const char *browser_get_selected_relative_path(void) {
+    // Path below the root, e.g. "handheld/3ds" for root "sdmc:/roms"
+    size_t rootLen = strlen(rootPath);
+    if (isRooted && rootLen > 0 && strncmp(selectedPath, rootPath, rootLen) == 0 && selectedPath[rootLen] == '/') {
+        return selectedPath + rootLen + 1;
+    }
+    return browser_get_selected_folder_name();
 }
 
 const char *browser_get_selected_folder_name(void) {
@@ -266,7 +309,7 @@ static void draw_folder_icon(float x, float y, float size, u32 color) {
 }
 
 void browser_draw(void) {
-    ui_draw_header("Select ROM Folder");
+    ui_draw_header(title);
 
     // Show current path
     float y = UI_HEADER_HEIGHT + UI_PADDING;
@@ -295,5 +338,8 @@ void browser_draw(void) {
     }
 
     // Help text
-    ui_draw_text(UI_PADDING, SCREEN_TOP_HEIGHT - UI_LINE_HEIGHT - UI_PADDING, "A: Open | B: Cancel", UI_COLOR_TEXT_DIM);
+    const char *help = can_use_current()
+                           ? "A: Open \xC2\xB7 X: Use selected \xC2\xB7 Y: Use this folder \xC2\xB7 B: Cancel"
+                           : "A: Open \xC2\xB7 X: Use selected \xC2\xB7 B: Cancel";
+    ui_draw_text(UI_PADDING, SCREEN_TOP_HEIGHT - UI_LINE_HEIGHT - UI_PADDING, help, UI_COLOR_TEXT_DIM);
 }

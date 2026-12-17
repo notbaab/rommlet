@@ -15,10 +15,14 @@ void browser_init(const char *startPath);
 // defaultNewFolder: if provided, used as default name when creating new folder
 void browser_init_rooted(const char *rootPath, const char *defaultNewFolder);
 
+// Set the header text (call after browser_init / browser_init_rooted)
+void browser_set_title(const char *title);
+
 // Cleanup browser resources
 void browser_exit(void);
 
 // Update browser state, returns true if a folder was selected
+// (X picks the highlighted folder, Y picks the folder being shown)
 bool browser_update(u32 kDown);
 
 // Select the currently highlighted folder
@@ -40,6 +44,10 @@ bool browser_was_cancelled(void);
 
 // Get the selected folder path
 const char *browser_get_selected_path(void);
+
+// Get the selected path relative to the root of a rooted browser (e.g. "handheld/3ds").
+// Falls back to the last component when the browser isn't rooted.
+const char *browser_get_selected_relative_path(void);
 
 // Get just the folder name (last component of selected path)
 const char *browser_get_selected_folder_name(void);
