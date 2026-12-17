@@ -207,6 +207,10 @@ static void fetch_platforms(void) {
         search_set_platforms(platforms, platformCount);
     } else {
         log_error("Failed to fetch platforms");
+        // The old list was freed above, so don't leave the screens pointing at it
+        platformCount = 0;
+        platforms_set_data(NULL, 0);
+        search_set_platforms(NULL, 0);
     }
 }
 
